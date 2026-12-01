@@ -8,6 +8,7 @@ Test helpers for OpenSCAD projects: render a model with a pinned engine in Docke
 - `read_3mf(path)` returns each mesh object with its per-triangle colours.
 - `Mesh` reports `volume()`, `bounds()`, `shells()` and `is_watertight()`.
 - `unsupported_overhangs(mesh, max_span)` lists the downward faces a printer would need support for.
+- `section(mesh, z)` cuts a mesh at a height, `loops` groups the cut into closed outlines, and `narrowest_distance` measures the space between two of them, for checking walls and gaps.
 
 ## Use it
 
