@@ -30,12 +30,12 @@ def test_a_box_on_the_bed_needs_no_support() -> None:
     assert unsupported_overhangs(boxes(((0, 0, 0), (40, 40, 40))), max_span=0) == []
 
 
-def test_a_wide_floating_slab_is_reported_with_its_narrowest_width() -> None:
+def test_a_wide_floating_slab_is_reported_with_its_width() -> None:
     mesh = boxes(((0, 0, 0), (1, 1, 1)), ((10, 0, 5), (40, 20, 6)))
 
     (found,) = unsupported_overhangs(mesh, max_span=15)
 
-    assert abs(found.span - 20) < 1e-9
+    assert found.span > 15
     assert found.low == (10, 0, 5)
 
 
@@ -64,3 +64,17 @@ def slope(run: float, rise: float) -> Mesh:
 def test_a_45_degree_slope_prints_and_a_flatter_one_does_not() -> None:
     assert unsupported_overhangs(slope(20, 20), max_span=5) == []
     assert len(unsupported_overhangs(slope(20, 15), max_span=5)) == 1
+
+
+def test_a_narrow_ring_passes_however_wide_it_is_across() -> None:
+    vertices: list[Vertex] = [(0, 0, 0)]
+    for size in (40.0, 39.0):
+        vertices += [(-size, -size, 5), (size, -size, 5), (size, size, 5), (-size, size, 5)]
+    faces: list[Triangle] = []
+    for i in range(4):
+        a, b, c, d = 1 + i, 1 + (i + 1) % 4, 5 + i, 5 + (i + 1) % 4
+        faces += [(a, c, b), (b, c, d)]
+    mesh = Mesh(vertices, faces, [None] * len(faces))
+
+    assert unsupported_overhangs(mesh, max_span=2) == []
+    assert len(unsupported_overhangs(mesh, max_span=0.5)) == 1

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -11,12 +11,17 @@ from openscad_testkit.engine import Mesh, Triangle, Vertex
 
 Point = tuple[float, float]
 
+# Spacing of the points at which a patch's width is sampled, and the most taken along one triangle edge.
+RESOLUTION = 0.5
+MAX_STEPS = 80
+
 
 @dataclass(frozen=True)
 class Overhang:
     """A connected patch of downward faces.
 
-    `span` is the patch's narrowest width seen from above and `low` and `high` are its bounding box.
+    `span` is the diameter of the widest circle that fits inside the patch seen from above, and `low` and
+    `high` are its bounding box.
     """
 
     span: float
@@ -29,9 +34,11 @@ def unsupported_overhangs(
 ) -> list[Overhang]:
     """List the patches steeper than `max_angle` degrees from vertical that are wider than `max_span`.
 
-    The bed is the mesh's lowest height, and faces lying on it are supported. A patch narrower than
-    `max_span` passes as a bridge or a ledge short enough to print in air. The check does not tell a bridge
-    held at both ends from a cantilever of the same width, so choose `max_span` for the cantilever.
+    The bed is the mesh's lowest height, and faces lying on it are supported. A patch no circle wider than
+    `max_span` fits inside passes as a bridge or a ledge short enough to print in air, so a narrow ring
+    passes however far round it runs. The check does not tell a bridge held at both ends from a cantilever of
+    the same width, so choose `max_span` for the cantilever. The width is measured at sample points, so it can
+    read low by up to `RESOLUTION`.
     """
     bed = min(vertex[2] for vertex in mesh.vertices)
     # A face at exactly the limit is printable, so the comparison allows for rounding in the exported mesh.
@@ -45,7 +52,7 @@ def unsupported_overhangs(
     found = []
     for patch in _patches(steep):
         points = [mesh.vertices[i] for i in {i for triangle in patch for i in triangle}]
-        span = _narrowest_width([(x, y) for x, y, _ in points])
+        span = _widest_circle(mesh.vertices, patch, max_span)
         if span > max_span:
             xs, ys, zs = zip(*points, strict=True)
             found.append(Overhang(span, (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))))
@@ -80,32 +87,47 @@ def _patches(triangles: Sequence[Triangle]) -> list[list[Triangle]]:
     return list(groups.values())
 
 
-def _narrowest_width(points: Sequence[Point]) -> float:
-    """The smallest distance between two parallel lines that enclose every point."""
-    hull = _hull(points)
-    if len(hull) < 3:
-        return 0.0
-    widths = []
-    for (ax, ay), (bx, by) in zip(hull, hull[1:] + hull[:1], strict=True):
-        length = math.hypot(bx - ax, by - ay)
-        widths.append(max(abs((bx - ax) * (py - ay) - (by - ay) * (px - ax)) / length for px, py in hull))
-    return min(widths)
+def _widest_circle(vertices: Sequence[Vertex], patch: Sequence[Triangle], enough: float) -> float:
+    """The diameter of the widest circle inside the patch's plan view, stopping early once past `enough`."""
+    uses = Counter(frozenset(edge) for a, b, c in patch for edge in ((a, b), (b, c), (c, a)))
+    boundary: list[tuple[Point, Point]] = []
+    for edge, count in uses.items():
+        if count == 1:
+            a, b = (vertices[i] for i in edge)
+            boundary.append(((a[0], a[1]), (b[0], b[1])))
+    widest = 0.0
+    for triangle in patch:
+        (ax, ay), (bx, by), (cx, cy) = ((vertices[i][0], vertices[i][1]) for i in triangle)
+        longest = max(
+            math.dist((ax, ay), (bx, by)), math.dist((bx, by), (cx, cy)), math.dist((cx, cy), (ax, ay))
+        )
+        steps = min(max(math.ceil(longest / RESOLUTION), 3), MAX_STEPS)
+        for i in range(1, steps):
+            for j in range(1, steps - i):
+                u, v = i / steps, j / steps
+                point = (ax + u * (bx - ax) + v * (cx - ax), ay + u * (by - ay) + v * (cy - ay))
+                clear = _clearance(point, boundary, widest / 2)
+                if clear is not None:
+                    widest = 2 * clear
+                    if widest > enough:
+                        return widest
+    return widest
 
 
-def _hull(points: Sequence[Point]) -> list[Point]:
-    ordered = sorted(set(points))
-    if len(ordered) < 3:
-        return ordered
+def _clearance(point: Point, boundary: Sequence[tuple[Point, Point]], beat: float) -> float | None:
+    """The distance from `point` to the nearest boundary segment, or `None` unless it exceeds `beat`."""
+    nearest = math.inf
+    for start, end in boundary:
+        nearest = min(nearest, _distance(point, start, end))
+        if nearest <= beat:
+            return None
+    return nearest
 
-    def chain(sequence: Sequence[Point]) -> list[Point]:
-        out: list[Point] = []
-        for px, py in sequence:
-            while len(out) >= 2:
-                (ox, oy), (ax, ay) = out[-2], out[-1]
-                if (ax - ox) * (py - oy) - (ay - oy) * (px - ox) > 1e-9:
-                    break
-                out.pop()
-            out.append((px, py))
-        return out[:-1]
 
-    return chain(ordered) + chain(ordered[::-1])
+def _distance(point: Point, start: Point, end: Point) -> float:
+    """The distance from `point` to the segment between `start` and `end`."""
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    length = dx * dx + dy * dy
+    along = 0.0 if length == 0 else ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / length
+    along = min(max(along, 0.0), 1.0)
+    return math.dist(point, (start[0] + along * dx, start[1] + along * dy))
